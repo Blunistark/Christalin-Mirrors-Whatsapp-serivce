@@ -312,7 +312,7 @@ app.post('/api/send-message', async (req, res) => {
 });
 
 // -------------------------------------------------------------
-// 4. Supabase Database Webhook Endpoint
+// 4. Supabase Database Webhook Endpoint (Receptionist & Confirmation Workflow)
 // -------------------------------------------------------------
 app.post('/api/supabase-webhook', async (req, res) => {
   try {
@@ -320,6 +320,7 @@ app.post('/api/supabase-webhook', async (req, res) => {
     if (!record) return res.status(400).json({ error: 'Invalid webhook payload' });
 
     const { branchId, clientName, clientPhone, serviceName, date, time, status } = record;
+    const oldStatus = old_record ? old_record.status : null;
 
     if (!branchId || !clientPhone) {
       return res.status(400).json({ error: 'Missing branchId or clientPhone in record' });
@@ -332,24 +333,72 @@ app.post('/api/supabase-webhook', async (req, res) => {
     }
 
     const formattedDate = date ? `${date} ${time || ''}`.trim() : 'scheduled date';
-    let msgText = '';
+    const clientJid = toWhatsAppJid(clientPhone);
 
+    // Fetch branch phone to alert manager/receptionist
+    const branches = await fetchSupabaseBranches();
+    const branchInfo = branches.find(b => b.id === branchId) || {};
+    const receptionistPhone = branchInfo.phone;
+
+    // SCENARIO 1: NEW BOOKING REQUEST (INSERT)
     if (type === 'INSERT') {
-      msgText = `Hi ${clientName || 'Valued Client'}! 👋 Your appointment for ${serviceName || 'our service'} is confirmed for ${formattedDate}. Thank you!`;
-    } else if (type === 'UPDATE' && old_record && (date !== old_record.date || time !== old_record.time)) {
-      msgText = `Hi ${clientName || 'Valued Client'}! 🗓️ Your appointment for ${serviceName || 'our service'} has been rescheduled to ${formattedDate}.`;
-    } else if (type === 'UPDATE' && status === 'cancelled') {
-      msgText = `Hi ${clientName || 'Valued Client'}, your appointment for ${serviceName || 'our service'} has been cancelled.`;
-    } else {
-      return res.json({ status: 'ignored', message: 'Event did not trigger a notification.' });
+      // 1A. Alert Receptionist / Branch Manager
+      if (receptionistPhone && receptionistPhone !== '+91 XXXXX XXXXX') {
+        const receptionistJid = toWhatsAppJid(receptionistPhone);
+        const adminAlertMsg = 
+          `🚨 *NEW APPOINTMENT REQUEST!*\n\n` +
+          `👤 *Client:* ${clientName || 'Guest'}\n` +
+          `📞 *Phone:* ${clientPhone}\n` +
+          `💇 *Service:* ${serviceName || 'Service'}\n` +
+          `📅 *Requested Date:* ${formattedDate}\n\n` +
+          `👉 Please log into Admin Dashboard to Confirm or Reschedule.`;
+
+        await sock.sendMessage(receptionistJid, { text: adminAlertMsg });
+        addLog('info', `[Webhook] 📲 Alerted Receptionist at ${receptionistPhone} of new booking request.`);
+      }
+
+      // 1B. Send Initial Acknowledgment to Client
+      const clientAckMsg = 
+        `Hi ${clientName || 'Valued Client'}! 📩 We have received your appointment request for *${serviceName || 'our service'}* on *${formattedDate}*.\n\n` +
+        `Our branch receptionist is reviewing your booking and will send your final confirmation shortly!`;
+
+      await sock.sendMessage(clientJid, { text: clientAckMsg });
+      addLog('success', `[Webhook] 📲 Sent booking acknowledgment to Client ${clientPhone}`);
+
+      return res.json({ success: true, event: 'INSERT_PENDING', recipient: clientPhone });
     }
 
-    const jid = toWhatsAppJid(clientPhone);
+    // SCENARIO 2: RECEPTIONIST CONFIRMED BOOKING (UPDATE -> CONFIRMED)
+    if (type === 'UPDATE' && status === 'CONFIRMED' && oldStatus !== 'CONFIRMED') {
+      const confirmMsg = 
+        `Hi ${clientName || 'Valued Client'}! 🎉 Your appointment for *${serviceName || 'our service'}* at ${branchInfo.name || 'Christalin Mirrors'} is **CONFIRMED** for *${formattedDate}*.\n\n` +
+        `We look forward to welcoming you!`;
 
-    await sock.sendMessage(jid, { text: msgText });
-    addLog('success', `[Webhook] 📲 Sent WhatsApp notification to ${clientPhone} via Branch ${branchId}`);
+      await sock.sendMessage(clientJid, { text: confirmMsg });
+      addLog('success', `[Webhook] 📲 Sent CONFIRMED notification to Client ${clientPhone}`);
+      return res.json({ success: true, event: 'UPDATE_CONFIRMED', recipient: clientPhone });
+    }
 
-    return res.json({ success: true, event: type, recipient: clientPhone });
+    // SCENARIO 3: RECEPTIONIST RESCHEDULED BOOKING (UPDATE -> DATE/TIME CHANGED)
+    if (type === 'UPDATE' && old_record && (date !== old_record.date || time !== old_record.time)) {
+      const rescheduleMsg = 
+        `Hi ${clientName || 'Valued Client'}! 🗓️ Your appointment for *${serviceName || 'our service'}* has been **RESCHEDULED** to *${formattedDate}*.\n\n` +
+        `If this time doesn't work, please reply or call us directly.`;
+
+      await sock.sendMessage(clientJid, { text: rescheduleMsg });
+      addLog('success', `[Webhook] 📲 Sent RESCHEDULED notification to Client ${clientPhone}`);
+      return res.json({ success: true, event: 'UPDATE_RESCHEDULED', recipient: clientPhone });
+    }
+
+    // SCENARIO 4: CANCELLED APPOINTMENT (UPDATE -> CANCELLED)
+    if (type === 'UPDATE' && (status === 'CANCELLED' || status === 'cancelled')) {
+      const cancelMsg = `Hi ${clientName || 'Valued Client'}, your appointment for ${serviceName || 'our service'} has been cancelled.`;
+      await sock.sendMessage(clientJid, { text: cancelMsg });
+      addLog('success', `[Webhook] 📲 Sent CANCELLED notification to Client ${clientPhone}`);
+      return res.json({ success: true, event: 'UPDATE_CANCELLED', recipient: clientPhone });
+    }
+
+    return res.json({ status: 'ignored', message: 'Event did not trigger a status change.' });
   } catch (err) {
     addLog('error', `[Webhook Error]: ${err.message}`);
     return res.status(500).json({ error: err.message });
