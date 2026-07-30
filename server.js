@@ -83,6 +83,79 @@ async function startBranchSession(branchId) {
     }
   });
 
+  // -------------------------------------------------------------
+  // 2-Way Interactive Bot Listener
+  // -------------------------------------------------------------
+  sock.ev.on('messages.upsert', async (m) => {
+    try {
+      if (m.type !== 'notify') return;
+
+      for (const msg of m.messages) {
+        if (!msg.key.fromMe && msg.message) {
+          const text = (msg.message?.conversation || msg.message?.extendedTextMessage?.text || '').trim();
+          const senderJid = msg.key.remoteJid;
+          const senderPhone = senderJid ? senderJid.replace(/[^0-9]/g, '') : '';
+
+          if (!text || !senderPhone) continue;
+
+          addLog('info', `[Bot ${branchId}] Inbound message from ${senderPhone}: "${text}"`);
+
+          const branches = await fetchSupabaseBranches();
+          const branchInfo = branches.find(b => b.id === branchId) || {};
+          const managerPhone = (branchInfo.phone || '').replace(/[^0-9]/g, '');
+          const isFromManager = managerPhone && senderPhone.includes(managerPhone);
+
+          const supabaseUrl = process.env.SUPABASE_URL || 'https://xykoedllapxslyxbvbsd.supabase.co';
+          const supabaseKey = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5a29lZGxsYXB4c2x5eGJ2YnNkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODUzMzI4MDcsImV4cCI6MjEwMDkwODgwN30.slusGtTHh2z__OFaOjXt_Yf9JaAlLS83Jc0FgFmF_ro';
+
+          // CLIENT REPLY: "YES", "ACCEPT", "NO", "CANCEL"
+          const lowerText = text.toLowerCase();
+          if (lowerText === 'yes' || lowerText === 'accept') {
+            // Find latest pending/rescheduled appointment for this client
+            const res = await fetch(`${supabaseUrl}/rest/v1/Appointment?clientPhone=eq.%2B${senderPhone}&order=createdAt.desc&limit=1`, {
+              headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+            });
+            const apps = await res.json();
+            if (apps && apps.length > 0) {
+              const appt = apps[0];
+              // Update status to CONFIRMED
+              await fetch(`${supabaseUrl}/rest/v1/Appointment?id=eq.${appt.id}`, {
+                method: 'PATCH',
+                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: 'CONFIRMED' })
+              });
+
+              await sock.sendMessage(senderJid, {
+                text: `🎉 Thank you, ${appt.clientName || 'Client'}! Your appointment for *${appt.serviceName}* is now **CONFIRMED** for *${appt.date} ${appt.time || ''}*.\n\nFor any questions, feel free to call our manager at ${branchInfo.phone || 'our salon'}.`
+              });
+              addLog('success', `[Bot] Client ${senderPhone} accepted rescheduled appointment.`);
+            }
+          } else if (lowerText === 'no' || lowerText === 'cancel') {
+            const res = await fetch(`${supabaseUrl}/rest/v1/Appointment?clientPhone=eq.%2B${senderPhone}&order=createdAt.desc&limit=1`, {
+              headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+            });
+            const apps = await res.json();
+            if (apps && apps.length > 0) {
+              const appt = apps[0];
+              await fetch(`${supabaseUrl}/rest/v1/Appointment?id=eq.${appt.id}`, {
+                method: 'PATCH',
+                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: 'CANCELLED' })
+              });
+
+              await sock.sendMessage(senderJid, {
+                text: `Your appointment request has been cancelled. Feel free to rebook anytime or call us at ${branchInfo.phone || 'our salon'}.`
+              });
+              addLog('info', `[Bot] Client ${senderPhone} cancelled appointment.`);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      addLog('error', `[Bot Error]: ${err.message}`);
+    }
+  });
+
   return sock;
 }
 
