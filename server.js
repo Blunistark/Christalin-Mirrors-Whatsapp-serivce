@@ -105,13 +105,8 @@ async function startBranchSession(branchId) {
 
           if (!text || !senderPhone) continue;
 
-          // PRIVACY FILTER: Only process and log explicit booking response keywords (YES, ACCEPT, NO, CANCEL)
-          const validKeywords = ['yes', 'accept', 'no', 'cancel'];
-          if (!validKeywords.includes(lowerText)) {
-            continue; // Ignore unrelated personal chats silently without logging
-          }
-
-          addLog('info', `[Bot ${branchId}] Processing appointment response "${text}" from ${senderPhone}`);
+          // Log ALL 1-on-1 inbound messages
+          addLog('info', `[Bot ${branchId}] Inbound message from ${senderPhone}: "${text}"`);
 
           const branches = await fetchSupabaseBranches();
           const branchInfo = branches.find(b => b.id === branchId) || {};
@@ -122,7 +117,6 @@ async function startBranchSession(branchId) {
           const supabaseKey = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh5a29lZGxsYXB4c2x5eGJ2YnNkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODUzMzI4MDcsImV4cCI6MjEwMDkwODgwN30.slusGtTHh2z__OFaOjXt_Yf9JaAlLS83Jc0FgFmF_ro';
 
           // CLIENT REPLY: "YES", "ACCEPT", "NO", "CANCEL"
-          const lowerText = text.toLowerCase();
           if (lowerText === 'yes' || lowerText === 'accept') {
             // Find latest pending/rescheduled appointment for this client
             const res = await fetch(`${supabaseUrl}/rest/v1/Appointment?clientPhone=eq.%2B${senderPhone}&order=createdAt.desc&limit=1`, {
