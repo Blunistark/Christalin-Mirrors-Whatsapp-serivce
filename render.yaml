@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: whatsapp-baileys-gateway
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: PORT
+        value: 3001
+      - key: ADMIN_PASSWORD
+        value: admin123
+    disk:
+      name: session-data
+      mountPath: /app/sessions
+      sizeGB: 1
