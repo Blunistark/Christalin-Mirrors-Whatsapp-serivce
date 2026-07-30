@@ -92,13 +92,26 @@ async function startBranchSession(branchId) {
 
       for (const msg of m.messages) {
         if (!msg.key.fromMe && msg.message) {
+          const senderJid = msg.key.remoteJid || '';
+
+          // PRIVACY FILTER: Ignore Group Chats (@g.us), Broadcasts, Channels, and Status Updates
+          if (senderJid.endsWith('@g.us') || senderJid.endsWith('@broadcast') || senderJid.endsWith('@newsletter') || senderJid === 'status@broadcast') {
+            continue; // Skip group and status messages silently
+          }
+
           const text = (msg.message?.conversation || msg.message?.extendedTextMessage?.text || '').trim();
-          const senderJid = msg.key.remoteJid;
           const senderPhone = senderJid ? senderJid.replace(/[^0-9]/g, '') : '';
+          const lowerText = text.toLowerCase();
 
           if (!text || !senderPhone) continue;
 
-          addLog('info', `[Bot ${branchId}] Inbound message from ${senderPhone}: "${text}"`);
+          // PRIVACY FILTER: Only process and log explicit booking response keywords (YES, ACCEPT, NO, CANCEL)
+          const validKeywords = ['yes', 'accept', 'no', 'cancel'];
+          if (!validKeywords.includes(lowerText)) {
+            continue; // Ignore unrelated personal chats silently without logging
+          }
+
+          addLog('info', `[Bot ${branchId}] Processing appointment response "${text}" from ${senderPhone}`);
 
           const branches = await fetchSupabaseBranches();
           const branchInfo = branches.find(b => b.id === branchId) || {};
