@@ -275,6 +275,14 @@ app.get('/qr/:branchId', (req, res) => {
   `);
 });
 
+function toWhatsAppJid(phone) {
+  let cleaned = String(phone || '').replace(/[^0-9]/g, '');
+  if (cleaned.length === 10) {
+    cleaned = '91' + cleaned; // Auto-prepend Indian country code 91 for 10-digit numbers
+  }
+  return `${cleaned}@s.whatsapp.net`;
+}
+
 // -------------------------------------------------------------
 // 3. Send Direct WhatsApp Message
 // -------------------------------------------------------------
@@ -291,8 +299,7 @@ app.post('/api/send-message', async (req, res) => {
   }
 
   try {
-    const formattedPhone = phone_number.replace(/[^0-9]/g, '');
-    const jid = `${formattedPhone}@s.whatsapp.net`;
+    const jid = toWhatsAppJid(phone_number);
 
     await sock.sendMessage(jid, { text: message });
 
@@ -337,8 +344,7 @@ app.post('/api/supabase-webhook', async (req, res) => {
       return res.json({ status: 'ignored', message: 'Event did not trigger a notification.' });
     }
 
-    const formattedPhone = clientPhone.replace(/[^0-9]/g, '');
-    const jid = `${formattedPhone}@s.whatsapp.net`;
+    const jid = toWhatsAppJid(clientPhone);
 
     await sock.sendMessage(jid, { text: msgText });
     addLog('success', `[Webhook] 📲 Sent WhatsApp notification to ${clientPhone} via Branch ${branchId}`);
