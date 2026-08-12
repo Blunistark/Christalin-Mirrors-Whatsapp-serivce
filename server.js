@@ -155,6 +155,72 @@ async function startBranchSession(branchId) {
               });
               addLog('info', `[Bot] Client ${senderPhone} cancelled appointment.`);
             }
+          } else {
+            // WHATSAPP REVIEW CAPTURE (VOICE NOTE OR TEXT MESSAGE)
+            const isAudio = Boolean(msg.message?.audioMessage);
+            const reviewText = text || (isAudio ? '🎙️ WhatsApp Voice Review Note' : '');
+
+            if (reviewText || isAudio) {
+              addLog('info', `[Review Bot ${branchId}] Processing WhatsApp ${isAudio ? 'Voice' : 'Text'} review from ${senderPhone}`);
+
+              // Analyze sentiment & rating
+              let derivedRating = 5;
+              let sentiment = 'POSITIVE';
+              const cleanTxt = reviewText.toLowerCase();
+
+              if (cleanTxt.includes('bad') || cleanTxt.includes('worst') || cleanTxt.includes('terrible') || cleanTxt.includes('poor') || cleanTxt.includes('dissatisfied')) {
+                derivedRating = 1;
+                sentiment = 'NEGATIVE';
+              } else if (cleanTxt.includes('okay') || cleanTxt.includes('average') || cleanTxt.includes('fine') || cleanTxt.includes('normal')) {
+                derivedRating = 3;
+                sentiment = 'NEUTRAL';
+              } else if (cleanTxt.includes('good') || cleanTxt.includes('nice') || cleanTxt.includes('happy')) {
+                derivedRating = 4;
+                sentiment = 'POSITIVE';
+              }
+
+              // Fetch client name from Client table if available
+              let clientName = 'WhatsApp Client';
+              try {
+                const clientRes = await fetch(`${supabaseUrl}/rest/v1/Client?phone=like.*${senderPhone.slice(-10)}*&limit=1`, {
+                  headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+                });
+                const clients = await clientRes.json();
+                if (clients && clients.length > 0) clientName = clients[0].name;
+              } catch {}
+
+              const reviewPayload = {
+                id: `rev-wa-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+                clientName: clientName,
+                clientPhone: `+${senderPhone}`,
+                branchId: branchId,
+                branch: branchId === 'blr' ? 'Bengaluru' : branchId === 'klb' ? 'Kalaburagi' : 'Belgaum',
+                transcript: isAudio ? `[WhatsApp Voice Note]: "${reviewText || 'Audio Feedback Recorded'}"` : reviewText,
+                derivedRating: derivedRating,
+                sentiment: sentiment,
+                tags: ['WhatsApp', isAudio ? 'Voice Note' : 'Text Feedback'],
+                status: 'PUBLISHED',
+                source: isAudio ? 'whatsapp_voice' : 'whatsapp_text',
+                createdAt: new Date().toISOString()
+              };
+
+              // Save to Supabase ClientReview table
+              await fetch(`${supabaseUrl}/rest/v1/ClientReview`, {
+                method: 'POST',
+                headers: {
+                  'apikey': supabaseKey,
+                  'Authorization': `Bearer ${supabaseKey}`,
+                  'Content-Type': 'application/json',
+                  'Prefer': 'return=minimal'
+                },
+                body: JSON.stringify(reviewPayload)
+              }).catch(err => addLog('error', `Failed to save WhatsApp review to Supabase: ${err.message}`));
+
+              // Send Thank-You Confirmation back to client
+              const thankYouText = `🌟 Thank you for your review, ${clientName}! We've recorded your ${derivedRating}-star feedback for Christalin Mirrors (${reviewPayload.branch}). We look forward to serving you again soon! ✨`;
+              await sock.sendMessage(senderJid, { text: thankYouText });
+              addLog('success', `[Review Bot] Saved ${isAudio ? 'Voice' : 'Text'} review from ${senderPhone} (${derivedRating} Stars).`);
+            }
           }
         }
       }
@@ -481,6 +547,43 @@ app.post('/api/supabase-webhook', async (req, res) => {
     return res.json({ status: 'ignored', message: 'Event did not trigger a status change.' });
   } catch (err) {
     addLog('error', `[Webhook Error]: ${err.message}`);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
+// POST /send-review-request — Automated Post-Service WhatsApp Feedback Prompt
+// -------------------------------------------------------------
+app.post('/send-review-request', async (req, res) => {
+  try {
+    const { phone, clientName, branch, services } = req.body || {};
+    if (!phone) return res.status(400).json({ error: 'Client phone number is required' });
+
+    let branchId = 'blr';
+    const cleanBranch = (branch || '').toLowerCase();
+    if (cleanBranch.includes('kalaburagi') || cleanBranch.includes('klb')) branchId = 'klb';
+    else if (cleanBranch.includes('belgaum') || cleanBranch.includes('bgm')) branchId = 'bgm';
+
+    const sock = sessions.get(branchId);
+    if (!sock) {
+      addLog('warn', `[Review Request] WhatsApp session for branch ${branchId} is offline.`);
+      return res.status(400).json({ error: `WhatsApp session for ${branchId} is offline.` });
+    }
+
+    const clientJid = toWhatsAppJid(phone);
+    const serviceText = services ? ` for *${services}*` : '';
+
+    const reviewPrompt = 
+      `✨ *Thank you for visiting Christalin Mirrors (${branch || 'Salon'}) today!* 🌟\n\n` +
+      `We hope you loved your experience${serviceText}! Please reply directly to this WhatsApp message with a short **VOICE NOTE** 🎙️ or **TEXT MESSAGE** 💬 sharing your review.\n\n` +
+      `Your feedback helps us serve you even better! ✨`;
+
+    await sock.sendMessage(clientJid, { text: reviewPrompt });
+    addLog('success', `[Review Request] 📲 Sent post-service review prompt to ${phone} via ${branchId}`);
+
+    return res.json({ success: true, recipient: phone, branch: branchId });
+  } catch (err) {
+    addLog('error', `[Review Request Error]: ${err.message}`);
     return res.status(500).json({ error: err.message });
   }
 });
